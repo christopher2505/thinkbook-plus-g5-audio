@@ -2,7 +2,7 @@
 set -euo pipefail
 
 PKG_NAME="thinkbook-hybrid-wmi"
-PKG_VER="1.0.0"
+PKG_VER="1.1.0"
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DST_DIR="/usr/src/${PKG_NAME}-${PKG_VER}"
 
@@ -30,6 +30,7 @@ dkms build -m "${PKG_NAME}" -v "${PKG_VER}"
 dkms install -m "${PKG_NAME}" -v "${PKG_VER}"
 
 install -Dm644 "${SRC_DIR}/thinkbook-hybrid-wmi.conf" /etc/modules-load.d/thinkbook-hybrid-wmi.conf
+install -Dm755 "${SRC_DIR}/thinkbook-hybrid" /usr/local/bin/thinkbook-hybrid
 
 if [[ ! -f /etc/modprobe.d/thinkbook-tas2781.conf ]]; then
     install -Dm644 "${SRC_DIR}/thinkbook-tas2781.conf" /etc/modprobe.d/thinkbook-tas2781.conf

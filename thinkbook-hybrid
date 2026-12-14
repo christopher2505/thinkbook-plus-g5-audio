@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+"""Interactive CLI and utility for the Lenovo ThinkBook Plus Gen 5 Hybrid WMI driver."""
+
+import argparse
+import glob
+import os
+import subprocess
+import sys
+
+WMI_GUID_PREFIX = "E8FFBD48-5673-1B2D-816F-C01E972A130E"
+WMI_SYSFS_GLOB = f"/sys/bus/wmi/devices/{WMI_GUID_PREFIX}*"
+
+SLATE_STATUS_MAP = {
+    "0": "Docked / Standby (0)",
+    "1": "Detached (1)",
+    "2": "Docked (2)",
+    "3": "Docked (3)",
+}
+
+PANEL_OWNER_MAP = {
+    "1": "Linux / PC (1)",
+    "2": "Android Tablet (2)",
+}
+
+BATTERY_POLICY_MAP = {
+    "2": "Tablet First (2)",
+    "3": "Equalize / EQ (3)",
+}
+
+
+def find_wmi_dir():
+    matches = sorted(glob.glob(WMI_SYSFS_GLOB))
+    for path in matches:
+        if os.path.exists(os.path.join(path, "android_smart_amp")):
+            return path
+    return None
+
+
+def read_attr(wmi_dir, attr):
+    path = os.path.join(wmi_dir, attr)
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError as exc:
+        return f"<error: {exc.strerror}>"
+
+
+def write_attr(wmi_dir, attr, value):
+    path = os.path.join(wmi_dir, attr)
+    if not os.path.exists(path):
+        print(f"Error: attribute '{attr}' not found (upgrade thinkbook_hybrid_wmi to v1.1.0+).", file=sys.stderr)
+        return False
+
+    payload = f"{value}\n"
+    if os.access(path, os.W_OK):
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(payload)
+            return True
+        except OSError as exc:
+            print(f"Error writing {attr}: {exc.strerror}", file=sys.stderr)
+            return False
+
+    # Fall back to sudo tee when not running as root
+    try:
+        proc = subprocess.run(
+            ["sudo", "tee", path],
+            input=payload,
+            text=True,
+            stdout=subprocess.DEVNULL,
+            check=False,
+        )
+        if proc.returncode != 0:
+            print(f"Error: failed to write '{value}' to {attr} (exit {proc.returncode}).", file=sys.stderr)
+            return False
+        return True
+    except FileNotFoundError:
+        print("Error: root privileges required and 'sudo' was not found.", file=sys.stderr)
+        return False
+
+
+def fmt_val(raw, mapping=None):
+    if raw is None:
+        return "n/a (upgrade driver to v1.1.0+)"
+    if mapping and raw in mapping:
+        return mapping[raw]
+    return raw
+
+
+def print_status(wmi_dir):
+    slate_status = read_attr(wmi_dir, "slate_status")
+    panel_owner = read_attr(wmi_dir, "slate_panel_owner")
+    lid = read_attr(wmi_dir, "lid_status")
+    batt_raw = read_attr(wmi_dir, "slate_battery_status")
+    auto_en = read_attr(wmi_dir, "auto_enable")
+    amp = read_attr(wmi_dir, "android_smart_amp")
+    batt_pol = read_attr(wmi_dir, "base_battery_output_policy")
+    ac_pol = read_attr(wmi_dir, "ac_charging_policy")
+    cam_pol = read_attr(wmi_dir, "hybrid_camera_policy")
+    mtp = read_attr(wmi_dir, "mtp_and_acm")
+    skey = read_attr(wmi_dir, "smart_key_swap")
+    anim = read_attr(wmi_dir, "animation_function")
+    aud_pol = read_attr(wmi_dir, "hybrid_audio_policy")
+
+    auto_str = "ON (1)" if auto_en == "1" else "OFF (0)" if auto_en == "0" else fmt_val(auto_en)
+    amp_str = "Enabled (2)" if amp == "2" else "Stopped (1)" if amp == "1" else fmt_val(amp)
+
+    print("\n=== ThinkBook Plus Gen 5 Hybrid Status ===")
+    print(f"  Device:                 {os.path.basename(wmi_dir)}")
+    print(f"  Dock status:            {fmt_val(slate_status, SLATE_STATUS_MAP)}")
+    print(f"  Display owner:          {fmt_val(panel_owner, PANEL_OWNER_MAP)}")
+    print(f"  Lid status:             {fmt_val(lid)}")
+    print(f"  Tablet battery (STBS):  {fmt_val(batt_raw)}")
+    print("  --- Audio ---")
+    print(f"  Tablet speakers auto:   {auto_str}")
+    print(f"  Android Smart AMP:      {amp_str}")
+    print(f"  Hybrid audio policy:    {fmt_val(aud_pol)}")
+    print("  --- Power & Policies ---")
+    print(f"  Battery sharing mode:   {fmt_val(batt_pol, BATTERY_POLICY_MAP)}")
+    print(f"  AC charging policy:     {fmt_val(ac_pol)}")
+    print(f"  Hybrid camera policy:   {fmt_val(cam_pol)}")
+    print(f"  USB MTP & ACM:          {fmt_val(mtp)}")
+    print(f"  Smart Key swap:         {fmt_val(skey)}")
+    print(f"  Panel auto-switch:      {fmt_val(anim)}")
+
+
+def prompt_choice(prompt, valid):
+    while True:
+        try:
+            ans = input(prompt).strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return None
+        if ans in valid:
+            return ans
+        print(f"Please enter one of: {', '.join(valid)}")
+
+
+def prompt_int(prompt, min_val, max_val):
+    while True:
+        try:
+            raw = input(prompt).strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return None
+        if raw == "":
+            return None
+        try:
+            val = int(raw, 0)
+        except ValueError:
+            print("Please enter a valid number (or press Enter to cancel).")
+            continue
+        if min_val <= val <= max_val:
+            return val
+        print(f"Value must be between {min_val} and {max_val}.")
+
+
+def menu_audio(wmi_dir):
+    print("\n--- Tablet Speakers (Audio) ---")
+    print("  1) Enable / re-trigger tablet speakers now (AndroidSmartAmpControl = 2)")
+    print("  2) Send stop signal to tablet Smart AMP (AndroidSmartAmpControl = 1)")
+    print("  3) Turn automatic re-enable ON  (boot, resume, lid open, mode switch)")
+    print("  4) Turn automatic re-enable OFF")
+    print("  0) Back")
+    c = prompt_choice("Select [0-4]: ", ["0", "1", "2", "3", "4"])
+    if c == "1":
+        if write_attr(wmi_dir, "android_smart_amp", 2):
+            print("Tablet speakers enabled.")
+    elif c == "2":
+        if write_attr(wmi_dir, "android_smart_amp", 1):
+            print("Sent stop signal (1) to Android Smart AMP.")
+    elif c == "3":
+        if write_attr(wmi_dir, "auto_enable", 1):
+            print("Automatic tablet speaker re-enable turned ON.")
+    elif c == "4":
+        if write_attr(wmi_dir, "auto_enable", 0):
+            print("Automatic tablet speaker re-enable turned OFF.")
+
+
+def menu_battery(wmi_dir):
+    cur = read_attr(wmi_dir, "base_battery_output_policy")
+    print("\n--- Battery Sharing Mode (on battery power) ---")
+    print(f"  Current mode: {fmt_val(cur, BATTERY_POLICY_MAP)}")
+    print("  1) Tablet First (2) — Base battery prioritizes keeping the tablet charged")
+    print("  2) Equalize / EQ (3) — Base and tablet batteries discharge evenly")
+    print("  3) Set base battery output threshold level (0-100%)")
+    print("  4) Set AC charging policy (advanced)")
+    print("  0) Back")
+    c = prompt_choice("Select [0-4]: ", ["0", "1", "2", "3", "4"])
+    if c == "1":
+        if write_attr(wmi_dir, "base_battery_output_policy", 2):
+            print("Set battery sharing mode to Tablet First (2).")
+    elif c == "2":
+        if write_attr(wmi_dir, "base_battery_output_policy", 3):
+            print("Set battery sharing mode to Equalize / EQ (3).")
+    elif c == "3":
+        val = prompt_int("Enter battery output threshold [0-100] (Enter to cancel): ", 0, 100)
+        if val is not None and write_attr(wmi_dir, "battery_output_level", val):
+            print(f"Set battery output level to {val}.")
+    elif c == "4":
+        cur_ac = read_attr(wmi_dir, "ac_charging_policy")
+        print(f"  Current AC charging policy: {fmt_val(cur_ac)}")
+        val = prompt_int("Enter AC charging policy value [0-255] (Enter to cancel): ", 0, 255)
+        if val is not None and write_attr(wmi_dir, "ac_charging_policy", val):
+            print(f"Set AC charging policy to {val}.")
+
+
+def menu_tablet_switch(wmi_dir):
+    print("\n--- Switch Display to Android Tablet Mode ---")
+    print("  This hands display control to the docked Android tablet (SetSlatePanelOwner = 2).")
+    print("  To return to Linux later, use the hardware mode-switch key or Android quick switch.")
+    c = prompt_choice("Switch to Android Tablet mode now? [y/N]: ", ["y", "n", ""])
+    if c == "y":
+        if write_attr(wmi_dir, "slate_panel_owner", 2):
+            print("Switched display owner to Android Tablet (2).")
+
+
+def menu_advanced(wmi_dir):
+    items = [
+        ("1", "hybrid_camera_policy", "Hybrid camera policy", 0, 255),
+        ("2", "mtp_and_acm", "USB MTP & ACM status", 0, 255),
+        ("3", "smart_key_swap", "Smart Key swap", 0, 255),
+        ("4", "animation_function", "Panel auto-switch animation", 0, 2),
+        ("5", "hybrid_audio_policy", "Hybrid audio policy", 0, 255),
+    ]
+    print("\n--- Advanced WMI Settings ---")
+    for key, attr, label, _, _ in items:
+        print(f"  {key}) {label:28s} [current: {fmt_val(read_attr(wmi_dir, attr))}]")
+    print("  0) Back")
+    c = prompt_choice("Select [0-5]: ", ["0", "1", "2", "3", "4", "5"])
+    for key, attr, label, lo, hi in items:
+        if c == key:
+            val = prompt_int(f"Enter new value for {label} [{lo}-{hi}] (Enter to cancel): ", lo, hi)
+            if val is not None and write_attr(wmi_dir, attr, val):
+                print(f"Updated {attr} to {val}.")
+            return
+
+
+def interactive_loop(wmi_dir):
+    while True:
+        print_status(wmi_dir)
+        print("\nWhat would you like to configure?")
+        print("  1) Tablet Speakers (Audio)")
+        print("  2) Battery Sharing & Charging Policies")
+        print("  3) Switch Display to Android Tablet Mode")
+        print("  4) Advanced WMI Settings (Camera, MTP/ACM, Smart Key, Animation)")
+        print("  r) Refresh status")
+        print("  q) Quit")
+        c = prompt_choice("Select [1-4, r, q]: ", ["1", "2", "3", "4", "r", "q"])
+        if c in (None, "q"):
+            return 0
+        if c == "r":
+            continue
+        if c == "1":
+            menu_audio(wmi_dir)
+        elif c == "2":
+            menu_battery(wmi_dir)
+        elif c == "3":
+            menu_tablet_switch(wmi_dir)
+        elif c == "4":
+            menu_advanced(wmi_dir)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="thinkbook-hybrid",
+        description="Guided CLI for Lenovo ThinkBook Plus Gen 5 Hybrid (21N9) WMI controls.",
+    )
+    sub = parser.add_subparsers(dest="cmd")
+
+    sub.add_parser("status", help="Show current ThinkBook Hybrid WMI status")
+
+    p_spk = sub.add_parser("speakers", help="Control docked tablet speakers")
+    p_spk.add_argument("action", choices=["on", "off", "auto-on", "auto-off"])
+
+    p_bat = sub.add_parser("battery", help="Configure battery sharing mode")
+    p_bat.add_argument("mode", choices=["tablet-first", "eq", "level"])
+    p_bat.add_argument("value", nargs="?", type=int, help="Threshold (0-100) when mode is 'level'")
+
+    p_tab = sub.add_parser("tablet", help="Switch display to Android Tablet mode")
+    p_tab.add_argument("-y", "--yes", action="store_true", help="Skip confirmation prompt")
+
+    p_set = sub.add_parser("set", help="Set a raw sysfs WMI attribute")
+    p_set.add_argument("attr", help="Sysfs attribute name (e.g. ac_charging_policy)")
+    p_set.add_argument("value", help="Integer value to write")
+
+    args = parser.parse_args()
+
+    wmi_dir = find_wmi_dir()
+    if not wmi_dir:
+        print(
+            "Error: thinkbook_hybrid_wmi sysfs device not found.\n"
+            "Make sure the module is installed and loaded: sudo modprobe thinkbook_hybrid_wmi",
+            file=sys.stderr,
+        )
+        return 1
+
+    if args.cmd is None:
+        return interactive_loop(wmi_dir)
+
+    if args.cmd == "status":
+        print_status(wmi_dir)
+        return 0
+
+    if args.cmd == "speakers":
+        mapping = {
+            "on": ("android_smart_amp", 2, "Tablet speakers enabled."),
+            "off": ("android_smart_amp", 1, "Sent stop signal to Android Smart AMP."),
+            "auto-on": ("auto_enable", 1, "Automatic tablet speaker re-enable ON."),
+            "auto-off": ("auto_enable", 0, "Automatic tablet speaker re-enable OFF."),
+        }
+        attr, val, msg = mapping[args.action]
+        if write_attr(wmi_dir, attr, val):
+            print(msg)
+            return 0
+        return 1
+
+    if args.cmd == "battery":
+        if args.mode == "tablet-first":
+            return 0 if write_attr(wmi_dir, "base_battery_output_policy", 2) else 1
+        if args.mode == "eq":
+            return 0 if write_attr(wmi_dir, "base_battery_output_policy", 3) else 1
+        if args.mode == "level":
+            if args.value is None or not (0 <= args.value <= 100):
+                print("Error: 'battery level' requires a value between 0 and 100.", file=sys.stderr)
+                return 2
+            return 0 if write_attr(wmi_dir, "battery_output_level", args.value) else 1
+
+    if args.cmd == "tablet":
+        if not args.yes:
+            c = prompt_choice("Switch display to Android Tablet mode? [y/N]: ", ["y", "n", ""])
+            if c != "y":
+                print("Cancelled.")
+                return 0
+        return 0 if write_attr(wmi_dir, "slate_panel_owner", 2) else 1
+
+    if args.cmd == "set":
+        return 0 if write_attr(wmi_dir, args.attr, args.value) else 1
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,12 +1,18 @@
-# Linux Audio Fix for Lenovo ThinkBook Plus Gen 5 Hybrid (21N9)
+# Linux Audio Fix & WMI Driver for Lenovo ThinkBook Plus Gen 5 Hybrid (21N9)
 
-Fixes both sets of speakers on the **Lenovo ThinkBook Plus Gen 5 Hybrid** (14" Intel Core Ultra Station + detachable Android Hybrid Tab, model `21N9`) under Linux.
+Fixes both sets of speakers and exposes native Linux WMI hardware controls on the **Lenovo ThinkBook Plus Gen 5 Hybrid** (14" Intel Core Ultra Station + detachable Android Hybrid Tab, model `21N9`).
 
-On Windows, audio plays through **both** the laptop base speakers and the docked tablet speakers simultaneously. Out of the box on Linux:
+On Windows, audio plays through **both** the laptop base speakers and the docked tablet speakers simultaneously, and Lenovo Hybrid Center controls dual-battery charging, display switching, camera/USB policies, and Smart Key behavior. Out of the box on Linux:
 - The **base speakers** are silent on cold boot (or after waking from sleep / switching back from Tablet mode).
 - The **docked tablet speakers** never turn on at all.
+- None of the Hybrid WMI controls (dock/tablet status, tablet battery, battery sharing mode, display switching, etc.) are exposed.
 
-This repository fixes both issues permanently, survives kernel updates via DKMS, and automatically re-enables the tablet speakers after boot, sleep/resume, lid open, and switching back from Tablet mode. Volume control works normally for both speaker sets together.
+This repository provides:
+1. A `modprobe.d` quirk that fixes the **base speakers** permanently.
+2. A DKMS Linux WMI platform driver (`thinkbook_hybrid_wmi`) that automatically enables the **docked tablet speakers** on boot, sleep/resume, lid open, and Tablet-mode return — and exposes the laptop's **Hybrid WMI telemetry and controls** via sysfs.
+3. An interactive guided CLI (`thinkbook-hybrid`) to view status and configure settings without touching raw sysfs paths.
+
+Volume control works normally for both speaker sets together, and DKMS automatically rebuilds the driver on every kernel update.
 
 ---
 
@@ -89,10 +95,109 @@ sudo pacman -R thinkbook-plus-g5-audio-dkms
 
 ```bash
 sudo rmmod thinkbook_hybrid_wmi
-sudo dkms remove thinkbook-hybrid-wmi/1.0.0 --all
-sudo rm -rf /usr/src/thinkbook-hybrid-wmi-1.0.0 \
+sudo dkms remove thinkbook-hybrid-wmi/1.1.0 --all
+sudo rm -rf /usr/src/thinkbook-hybrid-wmi-1.1.0 \
     /etc/modules-load.d/thinkbook-hybrid-wmi.conf \
-    /etc/modprobe.d/thinkbook-tas2781.conf
+    /etc/modprobe.d/thinkbook-tas2781.conf \
+    /usr/local/bin/thinkbook-hybrid
+```
+
+---
+
+## Using the Guided CLI (`thinkbook-hybrid`)
+
+Run `thinkbook-hybrid` with no arguments for an interactive menu that shows live hardware status and walks you through audio, battery sharing, display switching, and advanced WMI settings (automatically using `sudo` only when saving a change):
+
+```bash
+thinkbook-hybrid
+```
+
+Direct subcommands are also available for scripts and desktop shortcuts (e.g. KDE Plasma):
+
+```bash
+thinkbook-hybrid status                # Print all current WMI values
+thinkbook-hybrid speakers on           # Enable / re-trigger docked tablet speakers
+thinkbook-hybrid speakers auto-on      # Enable automatic recovery (default)
+thinkbook-hybrid battery tablet-first  # Base battery prioritizes charging the tablet
+thinkbook-hybrid battery eq            # Base & tablet batteries discharge evenly
+thinkbook-hybrid tablet                # Switch display to Android Tablet mode (add --yes to skip prompt)
+```
+
+---
+
+## WMI Sysfs Controls
+
+All controls are exposed directly by the kernel driver under `/sys/bus/wmi/devices/E8FFBD48-5673-1B2D-816F-C01E972A130E-22/` (the trailing `-22` instance suffix may vary slightly depending on BIOS version; `thinkbook-hybrid` detects it automatically).
+
+> **Note:** Several controls talk to the docked Android tablet through the Embedded Controller (EC). When the tablet is physically detached (`slate_status = 1`), the firmware returns `255` (`0xFF`) for tablet-dependent queries/commands.
+
+### Audio
+
+- **`auto_enable`** (`RW`, default `1`)
+  Controls the driver's automatic tablet speaker recovery. When set to `1`, the driver automatically sends `AndroidSmartAmpControl(2)` after boot, after resuming from suspend/hibernation, on lid open, and whenever the display switches back from Android Tablet mode to Linux (only when docked and PC-owned). Write `0` if you want to manage `android_smart_amp` manually or disable automatic re-enabling.
+- **`android_smart_amp`** (`RW`, values: `1`, `2`)
+  Directly invokes `LENOVO_TB_G5_CTRL.AndroidSmartAmpControl` (`0x19`) to control the docked Android tablet's internal smart amplifier:
+  - `2` — **Start / enable** the tablet Smart AMP so audio plays through both the laptop base speakers and the docked tablet speakers simultaneously.
+  - `1` — Sends the firmware's **stop** command (used by Windows `TAS2xxx.sys` on playback stop; note that on Linux once enabled, the amp typically stays active until a mode switch or sleep).
+  Reading this file returns the last value written since the module loaded (or `unset`).
+- **`hybrid_audio_policy`** (`RW`, values: `0`–`255`)
+  Reads/writes the EC's `AAOP` audio policy register (`Get/SetHybridAudioPolicy`, `0x0F` / `0x10`). Defaults to `0` on this machine; changing it is not required for dual-speaker playback (which is controlled by `android_smart_amp`), but it is exposed for completeness and experimentation.
+
+### Tablet Status & Display Switching
+
+- **`slate_status`** (`RO`)
+  Reports whether the Android Hybrid Tab is physically docked to the Station (`GetSlateStatus`, `0x01`):
+  - `1` — **Detached** (tablet is undocked from the base).
+  - `2` or `3` — **Docked** (tablet is attached to the base; `2` is normal docked mode).
+  - `0` — Docked/standby state.
+- **`slate_panel_owner`** (`RW`, values: `1`, `2`)
+  Reports or switches which operating system currently owns the tablet display (`Get/SetSlatePanelOwner`, `0x13` / `0x12`):
+  - `1` — **Linux / PC** owns the display (normal laptop mode).
+  - `2` — **Android Tablet** owns the display. Writing `2` from Linux triggers a live switch into Android Tablet mode (the same call Windows Lenovo Hybrid Center makes when you click "Switch to Tablet"). Use the hardware switch key or Android's switcher to return to Linux.
+- **`slate_battery_status`** (`RO`)
+  Reads the EC's raw 16-bit `STBS` tablet battery status register (`GetSlateBatteryStatus`, `0x20`), printed in hex (e.g. `0x....`). Useful for monitoring the docked tablet's battery state from Linux scripts or status widgets.
+- **`lid_status`** (`RO`)
+  Reports the hardware lid sensor state (`GetLidStatus`, `0x11`) as `open` (raw `0xAA`) or `closed` (raw `0x55`). Useful for debugging sleep/lid-open events.
+- **`hybrid_manager_status`** (`RO`)
+  Reads the EC's `AHMS` register (`GetHybridManagerStatus`, `0x1A`), which reflects the state of the Android-side Hybrid Manager service on the docked tablet (typically `2` when ready and docked).
+- **`animation_function`** (`RW`, values: `0`–`2`)
+  Reads/writes the EC's `AMIF` panel auto-switch flag (`Get/SetAnimationFunction`, `0x15` / `0x14`), which controls whether the firmware automatically handles panel switching notifications when changing modes (`2` = enabled).
+
+### Power & Battery Sharing Policies
+
+These mirror the dual-battery power settings found in Lenovo Hybrid Center on Windows, which persist in the EC and otherwise cannot be changed from Linux:
+
+- **`base_battery_output_policy`** (`RW`, values: `0`–`255`)
+  Controls how the Station (laptop base) battery shares power with the docked tablet while running on battery (`Get/SetBaseBatteryOutputPolicy`, `0x09` / `0x0A`):
+  - `2` — **Tablet First mode:** the base battery prioritizes charging the docked tablet so the tablet stays topped up if you plan to undock it.
+  - `3` — **Equalize (EQ) mode:** the base and tablet batteries discharge evenly together for balanced laptop runtime.
+- **`ac_charging_policy`** (`RW`, values: `0`–`255`)
+  Reads/writes the EC's `ACHP` register (`Get/SetACChargingPolicy`, `0x07` / `0x08`), which governs AC adapter charging priority between the Station and the docked tablet when plugged into wall power.
+- **`battery_output_level`** (`WO`, values: `0`–`100`)
+  Sets the base battery output percentage threshold (`SetBatteryOutputLevel`, `0x17`, EC register `BOPL`) used by the EC's base-to-tablet power sharing logic.
+
+### Peripherals & Hotkeys
+
+- **`hybrid_camera_policy`** (`RW`, values: `0`–`255`)
+  Reads/writes the EC's `ACMP` register (`Get/SetHybridCameraPolicy`, `0x0B` / `0x0C`), which controls how the docked tablet's UVC webcam (`17ef:7ebf`) is shared/routed to the PC side.
+- **`mtp_and_acm`** (`RW`, values: `0`–`255`)
+  Reads/writes the EC's `MTPM` register (`Get/SetMTPandACM`, `0x1D` / `0x1C`), controlling whether the docked tablet exposes its USB MTP (file transfer) and CDC-ACM (`/dev/ttyACM0`) interfaces to the Station.
+- **`smart_key_swap`** (`RW`, values: `0`–`255`)
+  Reads/writes the EC's `KSWP` register (`Get/SetSmartKeySwap`, `0x1F` / `0x1E`), controlling the Smart Key / mode-switch hotkey swap behavior in firmware.
+
+Examples:
+```bash
+# Inspect current status directly via sysfs
+WMI=/sys/bus/wmi/devices/E8FFBD48-5673-1B2D-816F-C01E972A130E-22
+for f in slate_status slate_panel_owner lid_status slate_battery_status base_battery_output_policy ac_charging_policy; do
+    echo "$f = $(cat $WMI/$f)"
+done
+
+# Switch battery sharing to Equalize mode (3) or Tablet-First mode (2)
+echo 3 | sudo tee $WMI/base_battery_output_policy
+
+# Switch display into Android Tablet mode from Linux
+echo 2 | sudo tee $WMI/slate_panel_owner
 ```
 
 ---
@@ -111,7 +216,7 @@ Setting `options snd_sof_intel_hda_generic hda_model=17aa:391f` selects the `ALC
 </details>
 
 <details>
-<summary><strong>2. Docked tablet speakers — WMI kernel driver (<code>thinkbook_hybrid_wmi.c</code>)</strong></summary>
+<summary><strong>2. Docked tablet speakers & Hybrid controls — WMI kernel driver (<code>thinkbook_hybrid_wmi.c</code>)</strong></summary>
 
 The docked Android tablet does not expose a USB audio device or use DisplayPort/HDMI audio. Instead, it receives audio from the Station directly and keeps its internal Smart AMP muted until told to unmute via ACPI WMI.
 
@@ -121,23 +226,6 @@ On Windows, the TI `TAS2xxx.sys` audio driver checks for SSID `17aa:38fd` and ca
 - On boot / module load
 - On switching back from Tablet mode or re-docking
 - On lid open and resume from suspend/hibernation
-
-</details>
-
-<details>
-<summary><strong>3. Sysfs controls (optional manual control)</strong></summary>
-
-Available under `/sys/bus/wmi/devices/E8FFBD48-5673-1B2D-816F-C01E972A130E-22/`:
-
-| File | Mode | Description |
-| :--- | :--- | :--- |
-| `auto_enable` | RW | Default `1`; write `0` to disable automatic re-enabling |
-| `android_smart_amp` | RW | Write `2` to enable the tablet Smart AMP (`1` = stop) |
-| `slate_status` | RO | `1` = detached, `2`/`3` = docked |
-| `slate_panel_owner` | RO | `1` = Linux/PC owns the display |
-| `hybrid_manager_status` | RO | Android Hybrid Manager status |
-| `hybrid_audio_policy` | RW | EC hybrid audio policy register |
-| `win_hybrid_service_status` | WO | Windows Hybrid Service status heartbeat |
 
 </details>
 

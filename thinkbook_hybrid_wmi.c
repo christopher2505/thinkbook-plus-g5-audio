@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Lenovo ThinkBook Plus Gen 5 Hybrid (21N9) WMI audio/control driver
+ * Lenovo ThinkBook Plus Gen 5 Hybrid (21N9) WMI platform driver
  *
  * Binds to LENOVO_TB_G5_CTRL ({E8FFBD48-5673-1B2D-816F-C01E972A130E}) and
- * WMTB event GUIDs to automatically enable the docked Android Hybrid Tab
- * smart amp via AndroidSmartAmpControl(2) on boot, resume, and switch back
- * from Tablet mode.
+ * WMTB event GUIDs to:
+ *  - Automatically enable the docked Android Hybrid Tab speakers via
+ *    AndroidSmartAmpControl(2) on boot, resume, lid open, and mode switch.
+ *  - Expose sysfs telemetry and controls for tablet status, battery/charging
+ *    policies, display owner switching, camera policy, USB MTP/ACM, and
+ *    Smart Key swap.
  */
 
 #include <linux/acpi.h>
@@ -34,18 +37,36 @@
 #define LENOVO_LID_CHANGE_EVENT_GUID     "838CAB95-0693-4F00-D6C7-602DD209BD92"
 #define LENOVO_SLATE_EXEC_EVENT_GUID     "A413453A-7564-E6EB-B550-5244B327DA73"
 
-#define WMI_METHOD_GET_SLATE_STATUS          0x01
-#define WMI_METHOD_GET_HYBRID_AUDIO_POLICY   0x0F
-#define WMI_METHOD_SET_HYBRID_AUDIO_POLICY   0x10
-#define WMI_METHOD_GET_SLATE_PANEL_OWNER     0x13
-#define WMI_METHOD_ANDROID_SMART_AMP_CONTROL 0x19
-#define WMI_METHOD_GET_HYBRID_MANAGER_STATUS 0x1A
-#define WMI_METHOD_SET_WIN_HYBRID_SVC_STATUS 0x1B
+#define WMI_METHOD_GET_SLATE_STATUS             0x01
+#define WMI_METHOD_GET_AC_CHARGING_POLICY       0x07
+#define WMI_METHOD_SET_AC_CHARGING_POLICY       0x08
+#define WMI_METHOD_GET_BASE_BATT_OUTPUT_POLICY  0x09
+#define WMI_METHOD_SET_BASE_BATT_OUTPUT_POLICY  0x0A
+#define WMI_METHOD_GET_HYBRID_CAMERA_POLICY     0x0B
+#define WMI_METHOD_SET_HYBRID_CAMERA_POLICY     0x0C
+#define WMI_METHOD_GET_HYBRID_AUDIO_POLICY      0x0F
+#define WMI_METHOD_SET_HYBRID_AUDIO_POLICY      0x10
+#define WMI_METHOD_GET_LID_STATUS               0x11
+#define WMI_METHOD_SET_SLATE_PANEL_OWNER        0x12
+#define WMI_METHOD_GET_SLATE_PANEL_OWNER        0x13
+#define WMI_METHOD_SET_ANIMATION_FUNCTION       0x14
+#define WMI_METHOD_GET_ANIMATION_FUNCTION       0x15
+#define WMI_METHOD_SET_BATTERY_OUTPUT_LEVEL     0x17
+#define WMI_METHOD_ANDROID_SMART_AMP_CONTROL    0x19
+#define WMI_METHOD_GET_HYBRID_MANAGER_STATUS    0x1A
+#define WMI_METHOD_SET_MTP_AND_ACM              0x1C
+#define WMI_METHOD_GET_MTP_AND_ACM              0x1D
+#define WMI_METHOD_SET_SMART_KEY_SWAP           0x1E
+#define WMI_METHOD_GET_SMART_KEY_SWAP           0x1F
+#define WMI_METHOD_GET_SLATE_BATTERY_STATUS     0x20
 
 #define SLATE_STATUS_DETACHED  1
 #define PANEL_OWNER_PC         1
+#define PANEL_OWNER_TABLET     2
 #define SMART_AMP_STOP         1
 #define SMART_AMP_START        2
+#define LID_STATUS_CLOSED      0x55
+#define LID_STATUS_OPEN        0xAA
 
 #define ENABLE_DELAY_BOOT_MS   500
 #define ENABLE_DELAY_EVENT_MS  1200
@@ -182,60 +203,21 @@ static int tb_hybrid_pm_notify(struct notifier_block *nb,
 	return NOTIFY_DONE;
 }
 
-static ssize_t slate_status_show(struct device *dev,
-				 struct device_attribute *attr, char *buf)
+/* Helpers for simple uint16 WMI getters/setters */
+static ssize_t tb_hybrid_u16_show(struct device *dev, u32 method_id, char *buf)
 {
 	struct wmi_device *wdev = to_wmi_device(dev);
 	u32 val = 0;
-	int ret = tb_hybrid_call(wdev, WMI_METHOD_GET_SLATE_STATUS, 0, &val);
-
-	if (ret)
-		return ret;
-	return sysfs_emit(buf, "%u\n", val);
-}
-static DEVICE_ATTR_RO(slate_status);
-
-static ssize_t slate_panel_owner_show(struct device *dev,
-				      struct device_attribute *attr, char *buf)
-{
-	struct wmi_device *wdev = to_wmi_device(dev);
-	u32 val = 0;
-	int ret = tb_hybrid_call(wdev, WMI_METHOD_GET_SLATE_PANEL_OWNER, 0, &val);
-
-	if (ret)
-		return ret;
-	return sysfs_emit(buf, "%u\n", val);
-}
-static DEVICE_ATTR_RO(slate_panel_owner);
-
-static ssize_t hybrid_manager_status_show(struct device *dev,
-					  struct device_attribute *attr, char *buf)
-{
-	struct wmi_device *wdev = to_wmi_device(dev);
-	u32 val = 0;
-	int ret = tb_hybrid_call(wdev, WMI_METHOD_GET_HYBRID_MANAGER_STATUS, 0, &val);
-
-	if (ret)
-		return ret;
-	return sysfs_emit(buf, "%u\n", val);
-}
-static DEVICE_ATTR_RO(hybrid_manager_status);
-
-static ssize_t hybrid_audio_policy_show(struct device *dev,
-					struct device_attribute *attr, char *buf)
-{
-	struct wmi_device *wdev = to_wmi_device(dev);
-	u32 val = 0;
-	int ret = tb_hybrid_call(wdev, WMI_METHOD_GET_HYBRID_AUDIO_POLICY, 0, &val);
+	int ret = tb_hybrid_call(wdev, method_id, 0, &val);
 
 	if (ret)
 		return ret;
 	return sysfs_emit(buf, "%u\n", val);
 }
 
-static ssize_t hybrid_audio_policy_store(struct device *dev,
-					 struct device_attribute *attr,
-					 const char *buf, size_t count)
+static ssize_t tb_hybrid_u16_store(struct device *dev, u32 method_id,
+				   const char *label, const char *buf,
+				   size_t count, u16 min_val, u16 max_val)
 {
 	struct wmi_device *wdev = to_wmi_device(dev);
 	u16 val;
@@ -246,14 +228,46 @@ static ssize_t hybrid_audio_policy_store(struct device *dev,
 	if (ret)
 		return ret;
 
-	ret = tb_hybrid_call(wdev, WMI_METHOD_SET_HYBRID_AUDIO_POLICY, val, &res);
+	if (val < min_val || val > max_val)
+		return -EINVAL;
+
+	ret = tb_hybrid_call(wdev, method_id, val, &res);
 	if (ret)
 		return ret;
 
-	dev_info(dev, "SetHybridAudioPolicy(%u) -> %u\n", val, res);
+	dev_info(dev, "%s(%u) -> %u\n", label, val, res);
 	return count;
 }
-static DEVICE_ATTR_RW(hybrid_audio_policy);
+
+/* --- Audio controls --- */
+
+static ssize_t auto_enable_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	struct tb_hybrid_ctrl *ctrl = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", READ_ONCE(ctrl->auto_enable) ? 1 : 0);
+}
+
+static ssize_t auto_enable_store(struct device *dev,
+				 struct device_attribute *attr,
+				 const char *buf, size_t count)
+{
+	struct tb_hybrid_ctrl *ctrl = dev_get_drvdata(dev);
+	bool val;
+	int ret;
+
+	ret = kstrtobool(buf, &val);
+	if (ret)
+		return ret;
+
+	WRITE_ONCE(ctrl->auto_enable, val);
+	if (val)
+		tb_hybrid_schedule_enable(100, 0);
+
+	return count;
+}
+static DEVICE_ATTR_RW(auto_enable);
 
 static ssize_t android_smart_amp_show(struct device *dev,
 				      struct device_attribute *attr, char *buf)
@@ -288,64 +302,207 @@ static ssize_t android_smart_amp_store(struct device *dev,
 }
 static DEVICE_ATTR_RW(android_smart_amp);
 
-static ssize_t auto_enable_show(struct device *dev,
-				struct device_attribute *attr, char *buf)
+static ssize_t hybrid_audio_policy_show(struct device *dev,
+					struct device_attribute *attr, char *buf)
 {
-	struct tb_hybrid_ctrl *ctrl = dev_get_drvdata(dev);
-
-	return sysfs_emit(buf, "%d\n", READ_ONCE(ctrl->auto_enable) ? 1 : 0);
+	return tb_hybrid_u16_show(dev, WMI_METHOD_GET_HYBRID_AUDIO_POLICY, buf);
 }
 
-static ssize_t auto_enable_store(struct device *dev,
+static ssize_t hybrid_audio_policy_store(struct device *dev,
+					 struct device_attribute *attr,
+					 const char *buf, size_t count)
+{
+	return tb_hybrid_u16_store(dev, WMI_METHOD_SET_HYBRID_AUDIO_POLICY,
+				   "SetHybridAudioPolicy", buf, count, 0, 255);
+}
+static DEVICE_ATTR_RW(hybrid_audio_policy);
+
+/* --- Tablet / dock / display telemetry & controls --- */
+
+static ssize_t slate_status_show(struct device *dev,
+				 struct device_attribute *attr, char *buf)
+{
+	return tb_hybrid_u16_show(dev, WMI_METHOD_GET_SLATE_STATUS, buf);
+}
+static DEVICE_ATTR_RO(slate_status);
+
+static ssize_t slate_panel_owner_show(struct device *dev,
+				      struct device_attribute *attr, char *buf)
+{
+	return tb_hybrid_u16_show(dev, WMI_METHOD_GET_SLATE_PANEL_OWNER, buf);
+}
+
+static ssize_t slate_panel_owner_store(struct device *dev,
+				       struct device_attribute *attr,
+				       const char *buf, size_t count)
+{
+	return tb_hybrid_u16_store(dev, WMI_METHOD_SET_SLATE_PANEL_OWNER,
+				   "SetSlatePanelOwner", buf, count,
+				   PANEL_OWNER_PC, PANEL_OWNER_TABLET);
+}
+static DEVICE_ATTR_RW(slate_panel_owner);
+
+static ssize_t slate_battery_status_show(struct device *dev,
+					 struct device_attribute *attr, char *buf)
+{
+	struct wmi_device *wdev = to_wmi_device(dev);
+	u32 val = 0;
+	int ret = tb_hybrid_call(wdev, WMI_METHOD_GET_SLATE_BATTERY_STATUS, 0, &val);
+
+	if (ret)
+		return ret;
+	return sysfs_emit(buf, "0x%04x\n", val);
+}
+static DEVICE_ATTR_RO(slate_battery_status);
+
+static ssize_t lid_status_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	struct wmi_device *wdev = to_wmi_device(dev);
+	u32 val = 0;
+	int ret = tb_hybrid_call(wdev, WMI_METHOD_GET_LID_STATUS, 0, &val);
+
+	if (ret)
+		return ret;
+	if (val == LID_STATUS_OPEN)
+		return sysfs_emit(buf, "open\n");
+	if (val == LID_STATUS_CLOSED)
+		return sysfs_emit(buf, "closed\n");
+	return sysfs_emit(buf, "0x%x\n", val);
+}
+static DEVICE_ATTR_RO(lid_status);
+
+static ssize_t hybrid_manager_status_show(struct device *dev,
+					  struct device_attribute *attr, char *buf)
+{
+	return tb_hybrid_u16_show(dev, WMI_METHOD_GET_HYBRID_MANAGER_STATUS, buf);
+}
+static DEVICE_ATTR_RO(hybrid_manager_status);
+
+static ssize_t animation_function_show(struct device *dev,
+				       struct device_attribute *attr, char *buf)
+{
+	return tb_hybrid_u16_show(dev, WMI_METHOD_GET_ANIMATION_FUNCTION, buf);
+}
+
+static ssize_t animation_function_store(struct device *dev,
+					struct device_attribute *attr,
+					const char *buf, size_t count)
+{
+	return tb_hybrid_u16_store(dev, WMI_METHOD_SET_ANIMATION_FUNCTION,
+				   "SetAnimationFunction", buf, count, 0, 2);
+}
+static DEVICE_ATTR_RW(animation_function);
+
+/* --- Battery & charging policies --- */
+
+static ssize_t ac_charging_policy_show(struct device *dev,
+				       struct device_attribute *attr, char *buf)
+{
+	return tb_hybrid_u16_show(dev, WMI_METHOD_GET_AC_CHARGING_POLICY, buf);
+}
+
+static ssize_t ac_charging_policy_store(struct device *dev,
+					struct device_attribute *attr,
+					const char *buf, size_t count)
+{
+	return tb_hybrid_u16_store(dev, WMI_METHOD_SET_AC_CHARGING_POLICY,
+				   "SetACChargingPolicy", buf, count, 0, 255);
+}
+static DEVICE_ATTR_RW(ac_charging_policy);
+
+static ssize_t base_battery_output_policy_show(struct device *dev,
+					       struct device_attribute *attr,
+					       char *buf)
+{
+	return tb_hybrid_u16_show(dev, WMI_METHOD_GET_BASE_BATT_OUTPUT_POLICY, buf);
+}
+
+static ssize_t base_battery_output_policy_store(struct device *dev,
+						struct device_attribute *attr,
+						const char *buf, size_t count)
+{
+	return tb_hybrid_u16_store(dev, WMI_METHOD_SET_BASE_BATT_OUTPUT_POLICY,
+				   "SetBaseBatteryOutputPolicy", buf, count, 0, 255);
+}
+static DEVICE_ATTR_RW(base_battery_output_policy);
+
+static ssize_t battery_output_level_store(struct device *dev,
+					  struct device_attribute *attr,
+					  const char *buf, size_t count)
+{
+	return tb_hybrid_u16_store(dev, WMI_METHOD_SET_BATTERY_OUTPUT_LEVEL,
+				   "SetBatteryOutputLevel", buf, count, 0, 100);
+}
+static DEVICE_ATTR_WO(battery_output_level);
+
+/* --- Peripheral & hotkey policies --- */
+
+static ssize_t hybrid_camera_policy_show(struct device *dev,
+					 struct device_attribute *attr, char *buf)
+{
+	return tb_hybrid_u16_show(dev, WMI_METHOD_GET_HYBRID_CAMERA_POLICY, buf);
+}
+
+static ssize_t hybrid_camera_policy_store(struct device *dev,
+					  struct device_attribute *attr,
+					  const char *buf, size_t count)
+{
+	return tb_hybrid_u16_store(dev, WMI_METHOD_SET_HYBRID_CAMERA_POLICY,
+				   "SetHybridCameraPolicy", buf, count, 0, 255);
+}
+static DEVICE_ATTR_RW(hybrid_camera_policy);
+
+static ssize_t mtp_and_acm_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	return tb_hybrid_u16_show(dev, WMI_METHOD_GET_MTP_AND_ACM, buf);
+}
+
+static ssize_t mtp_and_acm_store(struct device *dev,
 				 struct device_attribute *attr,
 				 const char *buf, size_t count)
 {
-	struct tb_hybrid_ctrl *ctrl = dev_get_drvdata(dev);
-	bool val;
-	int ret;
-
-	ret = kstrtobool(buf, &val);
-	if (ret)
-		return ret;
-
-	WRITE_ONCE(ctrl->auto_enable, val);
-	if (val)
-		tb_hybrid_schedule_enable(100, 0);
-
-	return count;
+	return tb_hybrid_u16_store(dev, WMI_METHOD_SET_MTP_AND_ACM,
+				   "SetMTPandACM", buf, count, 0, 255);
 }
-static DEVICE_ATTR_RW(auto_enable);
+static DEVICE_ATTR_RW(mtp_and_acm);
 
-static ssize_t win_hybrid_service_status_store(struct device *dev,
-					       struct device_attribute *attr,
-					       const char *buf, size_t count)
+static ssize_t smart_key_swap_show(struct device *dev,
+				   struct device_attribute *attr, char *buf)
 {
-	struct wmi_device *wdev = to_wmi_device(dev);
-	u16 val;
-	u32 res = 0;
-	int ret;
-
-	ret = kstrtou16(buf, 0, &val);
-	if (ret)
-		return ret;
-
-	ret = tb_hybrid_call(wdev, WMI_METHOD_SET_WIN_HYBRID_SVC_STATUS, val, &res);
-	if (ret)
-		return ret;
-
-	dev_info(dev, "SetWinHybridServiceStatus(%u) -> %u\n", val, res);
-	return count;
+	return tb_hybrid_u16_show(dev, WMI_METHOD_GET_SMART_KEY_SWAP, buf);
 }
-static DEVICE_ATTR_WO(win_hybrid_service_status);
+
+static ssize_t smart_key_swap_store(struct device *dev,
+				    struct device_attribute *attr,
+				    const char *buf, size_t count)
+{
+	return tb_hybrid_u16_store(dev, WMI_METHOD_SET_SMART_KEY_SWAP,
+				   "SetSmartKeySwap", buf, count, 0, 255);
+}
+static DEVICE_ATTR_RW(smart_key_swap);
 
 static struct attribute *tb_hybrid_attrs[] = {
+	/* Audio */
+	&dev_attr_auto_enable.attr,
+	&dev_attr_android_smart_amp.attr,
+	&dev_attr_hybrid_audio_policy.attr,
+	/* Tablet / display / telemetry */
 	&dev_attr_slate_status.attr,
 	&dev_attr_slate_panel_owner.attr,
+	&dev_attr_slate_battery_status.attr,
+	&dev_attr_lid_status.attr,
 	&dev_attr_hybrid_manager_status.attr,
-	&dev_attr_hybrid_audio_policy.attr,
-	&dev_attr_android_smart_amp.attr,
-	&dev_attr_auto_enable.attr,
-	&dev_attr_win_hybrid_service_status.attr,
+	&dev_attr_animation_function.attr,
+	/* Power / battery policies */
+	&dev_attr_ac_charging_policy.attr,
+	&dev_attr_base_battery_output_policy.attr,
+	&dev_attr_battery_output_level.attr,
+	/* Peripherals / hotkeys */
+	&dev_attr_hybrid_camera_policy.attr,
+	&dev_attr_mtp_and_acm.attr,
+	&dev_attr_smart_key_swap.attr,
 	NULL
 };
 ATTRIBUTE_GROUPS(tb_hybrid);
@@ -422,7 +579,7 @@ static void tb_hybrid_handle_event(struct wmi_device *wdev, u64 val)
 		 event_name ? event_name : "unknown", val);
 
 	/* 0x55 on lid_change means lid closed (0xaa = lid open) */
-	if (event_name && !strcmp(event_name, "lid_change") && val == 0x55)
+	if (event_name && !strcmp(event_name, "lid_change") && val == LID_STATUS_CLOSED)
 		return;
 
 	tb_hybrid_schedule_enable(ENABLE_DELAY_EVENT_MS, ENABLE_MAX_RETRIES);
@@ -508,5 +665,5 @@ module_init(tb_hybrid_init);
 module_exit(tb_hybrid_exit);
 
 MODULE_AUTHOR("Chris");
-MODULE_DESCRIPTION("Lenovo ThinkBook Plus Gen 5 Hybrid WMI tablet speaker driver");
+MODULE_DESCRIPTION("Lenovo ThinkBook Plus Gen 5 Hybrid WMI platform driver");
 MODULE_LICENSE("GPL");
