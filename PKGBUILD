@@ -1,7 +1,7 @@
 # Maintainer: Chris
 pkgname=thinkbook-plus-g5-audio-dkms
 pkgver=1.1.0
-pkgrel=1
+pkgrel=2
 pkgdesc="Linux audio fix and WMI platform driver (base TAS2781 quirk + docked Android tablet WMI controls) for Lenovo ThinkBook Plus Gen 5 Hybrid (21N9)"
 arch=('x86_64')
 url="https://github.com/christopher2505/thinkbook-plus-g5-audio.git"

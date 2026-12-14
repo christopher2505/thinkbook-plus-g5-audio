@@ -155,7 +155,10 @@ All controls are exposed directly by the kernel driver under `/sys/bus/wmi/devic
   - `1` — **Linux / PC** owns the display (normal laptop mode).
   - `2` — **Android Tablet** owns the display. Writing `2` from Linux triggers a live switch into Android Tablet mode (the same call Windows Lenovo Hybrid Center makes when you click "Switch to Tablet"). Use the hardware switch key or Android's switcher to return to Linux.
 - **`slate_battery_status`** (`RO`)
-  Reads the EC's raw 16-bit `STBS` tablet battery status register (`GetSlateBatteryStatus`, `0x20`), printed in hex (e.g. `0x....`). Useful for monitoring the docked tablet's battery state from Linux scripts or status widgets.
+  Reads the EC's raw 16-bit `STBS` tablet battery status register (`GetSlateBatteryStatus`, `0x20`), printed in hex:
+  - **Low byte (`val & 0xFF`):** tablet battery percentage (`0x00`–`0x64` = `0%`–`100%`).
+  - **High byte (`(val >> 8) & 0xFF`):** power state (`0x01` = Charging / AC, `0x02` = Discharging).
+  For example, `0x0164` = 100% Charging/AC and `0x0264` = 100% Discharging. `thinkbook-hybrid status` decodes this automatically.
 - **`lid_status`** (`RO`)
   Reports the hardware lid sensor state (`GetLidStatus`, `0x11`) as `open` (raw `0xAA`) or `closed` (raw `0x55`). Useful for debugging sleep/lid-open events.
 - **`hybrid_manager_status`** (`RO`)
@@ -171,10 +174,10 @@ These mirror the dual-battery power settings found in Lenovo Hybrid Center on Wi
   Controls how the Station (laptop base) battery shares power with the docked tablet while running on battery (`Get/SetBaseBatteryOutputPolicy`, `0x09` / `0x0A`):
   - `2` — **Tablet First mode:** the base battery prioritizes charging the docked tablet so the tablet stays topped up if you plan to undock it.
   - `3` — **Equalize (EQ) mode:** the base and tablet batteries discharge evenly together for balanced laptop runtime.
-- **`ac_charging_policy`** (`RW`, values: `0`–`255`)
-  Reads/writes the EC's `ACHP` register (`Get/SetACChargingPolicy`, `0x07` / `0x08`), which governs AC adapter charging priority between the Station and the docked tablet when plugged into wall power.
-- **`battery_output_level`** (`WO`, values: `0`–`100`)
-  Sets the base battery output percentage threshold (`SetBatteryOutputLevel`, `0x17`, EC register `BOPL`) used by the EC's base-to-tablet power sharing logic.
+- **`ac_charging_policy`** (`RW`, values: `0`–`255`, *experimental*)
+  Reads/writes the EC's `ACHP` register (`Get/SetACChargingPolicy`, `0x07` / `0x08`), defined in firmware for AC adapter charging priority between the Station and docked tablet. Note: Lenovo's Windows Hybrid Center UI does not call this method, so non-zero values are unverified.
+- **`battery_output_level`** (`WO`, values: `0`–`100`, *experimental*)
+  Writes the EC's `BOPL` register (`SetBatteryOutputLevel`, `0x17`), defined in firmware as a base battery output level/threshold. Note: write-only and unused by Lenovo's Windows Hybrid Center UI, so its exact EC behavior is unverified.
 
 ### Peripherals & Hotkeys
 

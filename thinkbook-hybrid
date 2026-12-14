@@ -27,6 +27,32 @@ BATTERY_POLICY_MAP = {
     "3": "Equalize / EQ (3)",
 }
 
+SLATE_BATT_STATE_MAP = {
+    0x00: "Unknown / Idle",
+    0x01: "Charging / AC",
+    0x02: "Discharging",
+    0x03: "Full",
+}
+
+
+def fmt_slate_battery(raw, slate_status):
+    if raw is None:
+        return "n/a (upgrade driver to v1.1.0+)"
+    if slate_status == "1":
+        return f"Detached [{raw}]"
+    try:
+        val = int(raw, 0)
+    except ValueError:
+        return raw
+    if val in (0x00FF, 0xFFFF):
+        return f"Unavailable [{raw}]"
+    pct = val & 0xFF
+    state = (val >> 8) & 0xFF
+    state_str = SLATE_BATT_STATE_MAP.get(state, f"state 0x{state:02x}")
+    if pct <= 100:
+        return f"{pct}% ({state_str}) [{raw}]"
+    return f"{raw} (pct={pct}, {state_str})"
+
 
 def find_wmi_dir():
     matches = sorted(glob.glob(WMI_SYSFS_GLOB))
@@ -112,7 +138,7 @@ def print_status(wmi_dir):
     print(f"  Dock status:            {fmt_val(slate_status, SLATE_STATUS_MAP)}")
     print(f"  Display owner:          {fmt_val(panel_owner, PANEL_OWNER_MAP)}")
     print(f"  Lid status:             {fmt_val(lid)}")
-    print(f"  Tablet battery (STBS):  {fmt_val(batt_raw)}")
+    print(f"  Tablet battery:         {fmt_slate_battery(batt_raw, slate_status)}")
     print("  --- Audio ---")
     print(f"  Tablet speakers auto:   {auto_str}")
     print(f"  Android Smart AMP:      {amp_str}")
@@ -185,26 +211,14 @@ def menu_battery(wmi_dir):
     print(f"  Current mode: {fmt_val(cur, BATTERY_POLICY_MAP)}")
     print("  1) Tablet First (2) — Base battery prioritizes keeping the tablet charged")
     print("  2) Equalize / EQ (3) — Base and tablet batteries discharge evenly")
-    print("  3) Set base battery output threshold level (0-100%)")
-    print("  4) Set AC charging policy (advanced)")
     print("  0) Back")
-    c = prompt_choice("Select [0-4]: ", ["0", "1", "2", "3", "4"])
+    c = prompt_choice("Select [0-2]: ", ["0", "1", "2"])
     if c == "1":
         if write_attr(wmi_dir, "base_battery_output_policy", 2):
             print("Set battery sharing mode to Tablet First (2).")
     elif c == "2":
         if write_attr(wmi_dir, "base_battery_output_policy", 3):
             print("Set battery sharing mode to Equalize / EQ (3).")
-    elif c == "3":
-        val = prompt_int("Enter battery output threshold [0-100] (Enter to cancel): ", 0, 100)
-        if val is not None and write_attr(wmi_dir, "battery_output_level", val):
-            print(f"Set battery output level to {val}.")
-    elif c == "4":
-        cur_ac = read_attr(wmi_dir, "ac_charging_policy")
-        print(f"  Current AC charging policy: {fmt_val(cur_ac)}")
-        val = prompt_int("Enter AC charging policy value [0-255] (Enter to cancel): ", 0, 255)
-        if val is not None and write_attr(wmi_dir, "ac_charging_policy", val):
-            print(f"Set AC charging policy to {val}.")
 
 
 def menu_tablet_switch(wmi_dir):
@@ -219,18 +233,22 @@ def menu_tablet_switch(wmi_dir):
 
 def menu_advanced(wmi_dir):
     items = [
-        ("1", "hybrid_camera_policy", "Hybrid camera policy", 0, 255),
-        ("2", "mtp_and_acm", "USB MTP & ACM status", 0, 255),
-        ("3", "smart_key_swap", "Smart Key swap", 0, 255),
-        ("4", "animation_function", "Panel auto-switch animation", 0, 2),
-        ("5", "hybrid_audio_policy", "Hybrid audio policy", 0, 255),
+        ("1", "hybrid_camera_policy", "Hybrid camera policy", 0, 255, True),
+        ("2", "mtp_and_acm", "USB MTP & ACM status", 0, 255, True),
+        ("3", "smart_key_swap", "Smart Key swap", 0, 255, True),
+        ("4", "animation_function", "Panel auto-switch animation", 0, 2, True),
+        ("5", "hybrid_audio_policy", "Hybrid audio policy", 0, 255, True),
+        ("6", "ac_charging_policy", "AC charging policy (experimental)", 0, 255, True),
+        ("7", "battery_output_level", "Battery output level (experimental)", 0, 100, False),
     ]
-    print("\n--- Advanced WMI Settings ---")
-    for key, attr, label, _, _ in items:
-        print(f"  {key}) {label:28s} [current: {fmt_val(read_attr(wmi_dir, attr))}]")
+    print("\n--- Advanced WMI Settings (firmware-defined / experimental) ---")
+    for key, attr, label, _, _, readable in items:
+        cur = fmt_val(read_attr(wmi_dir, attr)) if readable else "write-only"
+        print(f"  {key}) {label:36s} [current: {cur}]")
     print("  0) Back")
-    c = prompt_choice("Select [0-5]: ", ["0", "1", "2", "3", "4", "5"])
-    for key, attr, label, lo, hi in items:
+    valid = ["0"] + [it[0] for it in items]
+    c = prompt_choice("Select [0-7]: ", valid)
+    for key, attr, label, lo, hi, _ in items:
         if c == key:
             val = prompt_int(f"Enter new value for {label} [{lo}-{hi}] (Enter to cancel): ", lo, hi)
             if val is not None and write_attr(wmi_dir, attr, val):
@@ -243,9 +261,9 @@ def interactive_loop(wmi_dir):
         print_status(wmi_dir)
         print("\nWhat would you like to configure?")
         print("  1) Tablet Speakers (Audio)")
-        print("  2) Battery Sharing & Charging Policies")
+        print("  2) Battery Sharing Mode (Tablet First / Equalize)")
         print("  3) Switch Display to Android Tablet Mode")
-        print("  4) Advanced WMI Settings (Camera, MTP/ACM, Smart Key, Animation)")
+        print("  4) Advanced WMI Settings (Camera, MTP/ACM, Smart Key, Experimental)")
         print("  r) Refresh status")
         print("  q) Quit")
         c = prompt_choice("Select [1-4, r, q]: ", ["1", "2", "3", "4", "r", "q"])
