@@ -194,11 +194,48 @@ static void tb_hybrid_schedule_enable(unsigned int delay_ms, u8 retries)
 	mutex_unlock(&tb_ctrl_lock);
 }
 
+static void tb_hybrid_release_smart_amp(struct tb_hybrid_ctrl *ctrl)
+{
+	u32 slate_status = 0, panel_owner = 0;
+
+	cancel_delayed_work_sync(&ctrl->enable_work);
+
+	if (!ctrl->has_smart_amp || ctrl->last_smart_amp != SMART_AMP_START)
+		return;
+
+	if (tb_hybrid_call(ctrl->wdev, WMI_METHOD_GET_SLATE_STATUS,
+			   0, &slate_status))
+		return;
+
+	if (slate_status == SLATE_STATUS_DETACHED)
+		return;
+
+	if (tb_hybrid_call(ctrl->wdev, WMI_METHOD_GET_SLATE_PANEL_OWNER,
+			   0, &panel_owner))
+		return;
+
+	if (panel_owner != PANEL_OWNER_PC)
+		return;
+
+	tb_hybrid_set_smart_amp(ctrl, SMART_AMP_STOP);
+}
+
 static int tb_hybrid_pm_notify(struct notifier_block *nb,
 			       unsigned long action, void *data)
 {
-	if (action == PM_POST_SUSPEND || action == PM_POST_HIBERNATION)
+	struct tb_hybrid_ctrl *ctrl =
+		container_of(nb, struct tb_hybrid_ctrl, pm_nb);
+
+	switch (action) {
+	case PM_SUSPEND_PREPARE:
+	case PM_HIBERNATION_PREPARE:
+		tb_hybrid_release_smart_amp(ctrl);
+		break;
+	case PM_POST_SUSPEND:
+	case PM_POST_HIBERNATION:
 		tb_hybrid_schedule_enable(ENABLE_DELAY_EVENT_MS, ENABLE_MAX_RETRIES);
+		break;
+	}
 
 	return NOTIFY_DONE;
 }
@@ -533,6 +570,18 @@ static int tb_hybrid_ctrl_probe(struct wmi_device *wdev, const void *context)
 	return 0;
 }
 
+static void tb_hybrid_ctrl_shutdown(struct wmi_device *wdev)
+{
+	struct tb_hybrid_ctrl *ctrl = dev_get_drvdata(&wdev->dev);
+
+	mutex_lock(&tb_ctrl_lock);
+	if (tb_ctrl_dev == ctrl)
+		tb_ctrl_dev = NULL;
+	mutex_unlock(&tb_ctrl_lock);
+
+	tb_hybrid_release_smart_amp(ctrl);
+}
+
 static void tb_hybrid_ctrl_remove(struct wmi_device *wdev)
 {
 	struct tb_hybrid_ctrl *ctrl = dev_get_drvdata(&wdev->dev);
@@ -544,7 +593,7 @@ static void tb_hybrid_ctrl_remove(struct wmi_device *wdev)
 		tb_ctrl_dev = NULL;
 	mutex_unlock(&tb_ctrl_lock);
 
-	cancel_delayed_work_sync(&ctrl->enable_work);
+	tb_hybrid_release_smart_amp(ctrl);
 }
 
 static const struct wmi_device_id tb_hybrid_ctrl_id_table[] = {
@@ -561,6 +610,7 @@ static struct wmi_driver tb_hybrid_ctrl_driver = {
 	.id_table = tb_hybrid_ctrl_id_table,
 	.probe = tb_hybrid_ctrl_probe,
 	.remove = tb_hybrid_ctrl_remove,
+	.shutdown = tb_hybrid_ctrl_shutdown,
 	.no_singleton = true,
 };
 

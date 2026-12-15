@@ -95,8 +95,8 @@ sudo pacman -R thinkbook-plus-g5-audio-dkms
 
 ```bash
 sudo rmmod thinkbook_hybrid_wmi
-sudo dkms remove thinkbook-hybrid-wmi/1.1.0 --all
-sudo rm -rf /usr/src/thinkbook-hybrid-wmi-1.1.0 \
+sudo dkms remove thinkbook-hybrid-wmi/1.1.1 --all
+sudo rm -rf /usr/src/thinkbook-hybrid-wmi-1.1.1 \
     /etc/modules-load.d/thinkbook-hybrid-wmi.conf \
     /etc/modprobe.d/thinkbook-tas2781.conf \
     /usr/local/bin/thinkbook-hybrid
@@ -225,10 +225,9 @@ The docked Android tablet does not expose a USB audio device or use DisplayPort/
 
 On Windows, the TI `TAS2xxx.sys` audio driver checks for SSID `17aa:38fd` and calls WMI class `LENOVO_TB_G5_CTRL` (`{E8FFBD48-5673-1B2D-816F-C01E972A130E}`), method `0x19` (`AndroidSmartAmpControl`) with parameter `2`.
 
-`thinkbook_hybrid_wmi` is a clean-room Linux WMI kernel module that binds to `LENOVO_TB_G5_CTRL` and the `WMTB` WMI event GUIDs (`0245439E-...`, `838CAB95-...`, `A413453A-...`) and automatically invokes `AndroidSmartAmpControl(2)` whenever the tablet is docked and PC-owned (`slate_status != 1` and `slate_panel_owner == 1`):
-- On boot / module load
-- On switching back from Tablet mode or re-docking
-- On lid open and resume from suspend/hibernation
+`thinkbook_hybrid_wmi` is a clean-room Linux WMI kernel module that binds to `LENOVO_TB_G5_CTRL` and the `WMTB` WMI event GUIDs (`0245439E-...`, `838CAB95-...`, `A413453A-...`) and automatically manages the tablet Smart AMP whenever the tablet is docked and PC-owned (`slate_status != 1` and `slate_panel_owner == 1`):
+- Enables (`AndroidSmartAmpControl(2)`) on boot / module load, on switching back from Tablet mode or re-docking, on lid open, and on resume from suspend/hibernation.
+- Releases (`AndroidSmartAmpControl(1)`) cleanly on suspend/hibernation prepare, system shutdown/reboot, and module unload so the tablet can power down its Smart AMP to save battery.
 
 </details>
 
