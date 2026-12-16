@@ -67,6 +67,7 @@
 #define SMART_AMP_START        2
 #define LID_STATUS_CLOSED      0x55
 #define LID_STATUS_OPEN        0xAA
+#define SLATE_EXEC_PC_MODE     0x107
 
 #define ENABLE_DELAY_BOOT_MS   500
 #define ENABLE_DELAY_EVENT_MS  1200
@@ -627,6 +628,14 @@ static void tb_hybrid_handle_event(struct wmi_device *wdev, u64 val)
 
 	dev_info(&wdev->dev, "WMI event %s: 0x%llx\n",
 		 event_name ? event_name : "unknown", val);
+
+	/* Notify userspace when display switches back from Tablet to PC mode */
+	if (event_name && !strcmp(event_name, "slate_execution") &&
+	    val == SLATE_EXEC_PC_MODE) {
+		char *envp[] = { "THINKBOOK_HYBRID_EVENT=pc_mode", NULL };
+
+		kobject_uevent_env(&wdev->dev.kobj, KOBJ_CHANGE, envp);
+	}
 
 	/* 0x55 on lid_change means lid closed (0xaa = lid open) */
 	if (event_name && !strcmp(event_name, "lid_change") && val == LID_STATUS_CLOSED)

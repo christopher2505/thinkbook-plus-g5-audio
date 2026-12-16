@@ -1,8 +1,8 @@
 # Maintainer: Chris
 pkgname=thinkbook-plus-g5-audio-dkms
-pkgver=1.1.1
-pkgrel=1
-pkgdesc="Linux audio fix and WMI platform driver (base TAS2781 quirk + docked Android tablet WMI controls) for Lenovo ThinkBook Plus Gen 5 Hybrid (21N9)"
+pkgver=1.2.0
+pkgrel=2
+pkgdesc="Linux audio, display-switch, and WMI platform driver for Lenovo ThinkBook Plus Gen 5 Hybrid (21N9)"
 arch=('x86_64')
 url="https://github.com/christopher2505/thinkbook-plus-g5-audio.git"
 license=('GPL-2.0-only')
@@ -17,11 +17,19 @@ source=(
     'Makefile'
     'dkms.conf'
     'thinkbook-tas2781.conf'
+    'thinkbook-hybrid-video.conf'
     'thinkbook-hybrid-wmi.conf'
+    '99-thinkbook-hybrid.rules'
+    'thinkbook-hybrid-display-reset.service'
+    'retrain-display.sh'
     'thinkbook-hybrid'
     'LICENSE'
 )
 sha256sums=(
+    'SKIP'
+    'SKIP'
+    'SKIP'
+    'SKIP'
     'SKIP'
     'SKIP'
     'SKIP'
@@ -39,11 +47,21 @@ package() {
     install -Dm644 "${srcdir}/Makefile"               "${dkms_dir}/Makefile"
     install -Dm644 "${srcdir}/dkms.conf"              "${dkms_dir}/dkms.conf"
 
-    # Base speaker TXNW2781 quirk + WMI module autoload
+    # Base speaker TXNW2781 quirk, ACPI video hotkey quirk, and WMI autoload
     install -Dm644 "${srcdir}/thinkbook-tas2781.conf" \
         "${pkgdir}/usr/lib/modprobe.d/thinkbook-tas2781.conf"
+    install -Dm644 "${srcdir}/thinkbook-hybrid-video.conf" \
+        "${pkgdir}/usr/lib/modprobe.d/thinkbook-hybrid-video.conf"
     install -Dm644 "${srcdir}/thinkbook-hybrid-wmi.conf" \
         "${pkgdir}/usr/lib/modules-load.d/thinkbook-hybrid-wmi.conf"
+
+    # Automatic eDP display retrain on Tablet -> Linux switch
+    install -Dm644 "${srcdir}/99-thinkbook-hybrid.rules" \
+        "${pkgdir}/usr/lib/udev/rules.d/99-thinkbook-hybrid.rules"
+    install -Dm644 "${srcdir}/thinkbook-hybrid-display-reset.service" \
+        "${pkgdir}/usr/lib/systemd/system/thinkbook-hybrid-display-reset.service"
+    install -Dm755 "${srcdir}/retrain-display.sh" \
+        "${pkgdir}/usr/lib/thinkbook-hybrid/retrain-display.sh"
 
     # Interactive CLI helper
     install -Dm755 "${srcdir}/thinkbook-hybrid" \

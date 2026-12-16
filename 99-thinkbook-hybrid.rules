@@ -1,0 +1,3 @@
+# Retrain the Intel eDP panel automatically when the EC hands display
+# ownership back from Android Tablet mode to Linux (slate_execution: 0x107).
+ACTION=="change", SUBSYSTEM=="wmi", ENV{THINKBOOK_HYBRID_EVENT}=="pc_mode", TAG+="systemd", ENV{SYSTEMD_WANTS}+="thinkbook-hybrid-display-reset.service"

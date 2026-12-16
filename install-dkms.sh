@@ -2,7 +2,7 @@
 set -euo pipefail
 
 PKG_NAME="thinkbook-hybrid-wmi"
-PKG_VER="1.1.1"
+PKG_VER="1.2.0"
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DST_DIR="/usr/src/${PKG_NAME}-${PKG_VER}"
 
@@ -30,7 +30,17 @@ dkms build -m "${PKG_NAME}" -v "${PKG_VER}"
 dkms install -m "${PKG_NAME}" -v "${PKG_VER}"
 
 install -Dm644 "${SRC_DIR}/thinkbook-hybrid-wmi.conf" /etc/modules-load.d/thinkbook-hybrid-wmi.conf
+install -Dm644 "${SRC_DIR}/thinkbook-hybrid-video.conf" /etc/modprobe.d/thinkbook-hybrid-video.conf
+install -Dm644 "${SRC_DIR}/99-thinkbook-hybrid.rules" /etc/udev/rules.d/99-thinkbook-hybrid.rules
+install -Dm644 "${SRC_DIR}/thinkbook-hybrid-display-reset.service" /etc/systemd/system/thinkbook-hybrid-display-reset.service
+install -Dm755 "${SRC_DIR}/retrain-display.sh" /usr/lib/thinkbook-hybrid/retrain-display.sh
 install -Dm755 "${SRC_DIR}/thinkbook-hybrid" /usr/local/bin/thinkbook-hybrid
+
+if [[ -w /sys/module/video/parameters/report_key_events ]]; then
+    echo 2 > /sys/module/video/parameters/report_key_events || true
+fi
+udevadm control --reload-rules || true
+systemctl daemon-reload || true
 
 if [[ ! -f /etc/modprobe.d/thinkbook-tas2781.conf ]]; then
     install -Dm644 "${SRC_DIR}/thinkbook-tas2781.conf" /etc/modprobe.d/thinkbook-tas2781.conf

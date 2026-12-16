@@ -1,16 +1,18 @@
-# Linux Audio Fix & WMI Driver for Lenovo ThinkBook Plus Gen 5 Hybrid (21N9)
+# Linux Audio and Video Fixes & WMI Driver for Lenovo ThinkBook Plus Gen 5 Hybrid (21N9)
 
-Fixes both sets of speakers and exposes native Linux WMI hardware controls on the **Lenovo ThinkBook Plus Gen 5 Hybrid** (14" Intel Core Ultra Station + detachable Android Hybrid Tab, model `21N9`).
+Fixes audio, Tablet-to-Linux display switching, and exposes native Linux WMI hardware controls on the **Lenovo ThinkBook Plus Gen 5 Hybrid** (14" Intel Core Ultra Station + detachable Android Hybrid Tab, model `21N9`).
 
-On Windows, audio plays through **both** the laptop base speakers and the docked tablet speakers simultaneously, and Lenovo Hybrid Center controls dual-battery charging, display switching, camera/USB policies, and Smart Key behavior. Out of the box on Linux:
+Out of the box on Linux:
 - The **base speakers** are silent on cold boot (or after waking from sleep / switching back from Tablet mode).
 - The **docked tablet speakers** never turn on at all.
-- None of the Hybrid WMI controls (dock/tablet status, tablet battery, battery sharing mode, display switching, etc.) are exposed.
+- Switching back from **Android Tablet mode to Linux** leaves the screen **black** until you close and reopen the lid, and pops up a spurious **"Only use built-in screen"** display-switch OSD.
+- None of the Hybrid WMI controls (dock/tablet status, tablet battery, battery sharing mode, software Tablet switch, etc.) are exposed.
 
 This repository provides:
-1. A `modprobe.d` quirk that fixes the **base speakers** permanently.
-2. A DKMS Linux WMI platform driver (`thinkbook_hybrid_wmi`) that automatically enables the **docked tablet speakers** on boot, sleep/resume, lid open, and Tablet-mode return — and exposes the laptop's **Hybrid WMI telemetry and controls** via sysfs.
-3. An interactive guided CLI (`thinkbook-hybrid`) to view status and configure settings without touching raw sysfs paths.
+1. A `modprobe.d` quirk (`thinkbook-tas2781.conf`) that fixes the **base speakers** permanently.
+2. A DKMS Linux WMI platform driver (`thinkbook_hybrid_wmi`) that automatically manages the **docked tablet speakers** (enabling on boot, resume, lid open, and Tablet-mode return; releasing on sleep/shutdown to save tablet battery) and exposes **Hybrid WMI telemetry & controls** via sysfs.
+3. Seamless **Tablet → Linux display recovery** (`thinkbook-hybrid-video.conf` + udev/systemd eDP DPMS retrain) so returning from Tablet mode brings the screen right back on without folding the lid or triggering the Display Switch popup.
+4. An interactive guided CLI (`thinkbook-hybrid`) to view status (including decoded tablet battery %) and configure settings without touching raw sysfs paths.
 
 Volume control works normally for both speaker sets together, and DKMS automatically rebuilds the driver on every kernel update.
 
@@ -21,7 +23,7 @@ Volume control works normally for both speaker sets together, and DKMS automatic
 - **Hardware:** Lenovo ThinkBook Plus Gen 5 Hybrid (`21N9`, audio subsystem ID `17aa:38fd`).
 - **Kernel headers** matching your running kernel (e.g. `linux-headers`, `linux-cachyos-headers`, `linux-lts-headers`, `kernel-devel`, or `linux-headers-generic`).
 - **Kernel firmware:** standard `linux-firmware` package (must include `TAS2XXX38FD.bin`).
-- **Secure Boot note:** Because this installs an out-of-tree DKMS kernel module (`thinkbook_hybrid_wmi`), Secure Boot must either be disabled or configured with MOK / `sbctl` module signing.
+- **Secure Boot note:** On distros that enforce kernel lockdown / module signing under Secure Boot (such as Fedora and Ubuntu), enroll your DKMS MOK signing key (`mokutil`) or disable Secure Boot so `thinkbook_hybrid_wmi.ko` can load. On Arch/CachyOS kernels without `MODULE_SIG_FORCE` / EFI lockdown enabled, unsigned DKMS modules load even with Secure Boot on.
 
 ---
 
@@ -95,11 +97,17 @@ sudo pacman -R thinkbook-plus-g5-audio-dkms
 
 ```bash
 sudo rmmod thinkbook_hybrid_wmi
-sudo dkms remove thinkbook-hybrid-wmi/1.1.1 --all
-sudo rm -rf /usr/src/thinkbook-hybrid-wmi-1.1.1 \
+sudo dkms remove thinkbook-hybrid-wmi/1.2.0 --all
+sudo rm -rf /usr/src/thinkbook-hybrid-wmi-1.2.0 \
     /etc/modules-load.d/thinkbook-hybrid-wmi.conf \
     /etc/modprobe.d/thinkbook-tas2781.conf \
+    /etc/modprobe.d/thinkbook-hybrid-video.conf \
+    /etc/udev/rules.d/99-thinkbook-hybrid.rules \
+    /etc/systemd/system/thinkbook-hybrid-display-reset.service \
+    /usr/lib/thinkbook-hybrid \
     /usr/local/bin/thinkbook-hybrid
+sudo udevadm control --reload-rules
+sudo systemctl daemon-reload
 ```
 
 ---
@@ -228,6 +236,16 @@ On Windows, the TI `TAS2xxx.sys` audio driver checks for SSID `17aa:38fd` and ca
 `thinkbook_hybrid_wmi` is a clean-room Linux WMI kernel module that binds to `LENOVO_TB_G5_CTRL` and the `WMTB` WMI event GUIDs (`0245439E-...`, `838CAB95-...`, `A413453A-...`) and automatically manages the tablet Smart AMP whenever the tablet is docked and PC-owned (`slate_status != 1` and `slate_panel_owner == 1`):
 - Enables (`AndroidSmartAmpControl(2)`) on boot / module load, on switching back from Tablet mode or re-docking, on lid open, and on resume from suspend/hibernation.
 - Releases (`AndroidSmartAmpControl(1)`) cleanly on suspend/hibernation prepare, system shutdown/reboot, and module unload so the tablet can power down its Smart AMP to save battery.
+
+</details>
+
+<details>
+<summary><strong>3. Tablet → Linux display recovery (<code>thinkbook-hybrid-video.conf</code> + udev/systemd)</strong></summary>
+
+When switching to Android Tablet mode, the EC switches the internal eDP display mux away from the Intel GPU (`i915`) to the Qualcomm Android SoC, and switches it back when returning (`WMI event slate_execution: 0x107`). Because eDP is an internal panel, `i915` does not automatically re-train the eDP link or power sequence, leaving the screen black until a modeset/DPMS cycle occurs. In addition, the EC fires `Notify(GFX0, 0x81)`, causing Linux's `acpi_video` (`Video Bus`) driver to emit a fake `KEY_SWITCHVIDEOMODE` keypress that pops up the desktop's Display Switch OSD.
+
+- `thinkbook-hybrid-video.conf` sets `options video report_key_events=2` to suppress firmware output-switch keypresses while keeping brightness keys and keyboard `Meta+P` working.
+- On `slate_execution: 0x107`, `thinkbook_hybrid_wmi` emits a `THINKBOOK_HYBRID_EVENT=pc_mode` uevent. `99-thinkbook-hybrid.rules` triggers `thinkbook-hybrid-display-reset.service`, which runs `/usr/lib/thinkbook-hybrid/retrain-display.sh` to perform a brief DPMS off→on cycle (`kscreen-doctor` on KDE Wayland, `Mutter PowerSaveMode` on GNOME Wayland, `wlr-randr` on wlroots, or `xset` on X11), instantly retraining the eDP panel without suspending or locking the session.
 
 </details>
 
